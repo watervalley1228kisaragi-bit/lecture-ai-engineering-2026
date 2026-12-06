@@ -76,29 +76,71 @@
 
 - どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
 - やったこと：
+  - Terraform による `simplechat` のインフラ構築（STEP 3〜4）と、CloudFront 公開 URL からのログイン・チャット動作確認、未認証 API へのアクセス検証、CloudWatch Logs の確認（STEP 5）を完了した。
+  - ログのトークン数と Amazon Bedrock の単価をもとに、月額推論コストの試算を行った。
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
+  - 動作：`2026-12-05T02:47:04Z` に `us.amazon.nova-lite-v1:0` で応答を確認。入力 2 トークン / 出力 35 トークン、実行時間 2565.34 ms（Init 346.67 ms）、使用メモリ 90 MB / 128 MB。
+  - 公開範囲：CloudFront のログイン画面 URL は誰でも閲覧可能だが、サインアップ機能はなく `allowed_emails` 登録済みユーザーのみログイン可。未認証時は `HTTP/2 401` となり実行不可。
+  - 構成：画面配信に CloudFront（画面を配信）と S3（画面ファイルを保存）、認証に Cognito（利用者を認証）、API 呼び出しに API Gateway（トークンを検証）・Lambda（アプリの処理）・Bedrock（回答を生成：Nova Lite / `us-east-1`）を対応づけ、ログは CloudWatch Logs に出力する構成。
+  - 月額試算：月 20,000 回（100 人 × 10 回 × 20 日）、ログ実績（入力 2・出力 35 トークン）、`nova-lite` 単価（入力 $0.00006 / 出力 $0.00024 per 1K tokens）で試算すると、1 回あたり $0.00000852、推論月額は 約 $0.17（約 26 円）。
 - AI ツールを使った箇所と、自分で確かめた範囲：
+  - AI ツールを使った箇所：Terraform の記述やコマンド手順の整理、CloudWatch Logs の数値をもとにした月額推論コストの計算検算・文章整形に活用した。
+  - 自分で確かめた範囲：Terraform 適用後の CloudFront URL からのログイン・チャット応答、未認証リクエスト時の `HTTP/2 401` 応答、CloudWatch Logs 上のトークン数・実行時間・メモリ使用量の実測値を確認した。
 - 気づき・疑問：
+  - 今回のログでは入力 2 トークン・出力 35 トークンと短く、月 20,000 回でも推論コストは約 $0.17（約 26 円）と非常に安価だったが、会話履歴を含めて入力トークンが増えた場合や、呼び出すモデルを変更した場合にコストがどの程度変動するかを疑問に思った。
 
 ### 実装 の記録
 
 <!-- 実装まで進んだら書きます。 -->
 
 - 変更したところと理由：
+  - `terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` から `us.amazon.nova-micro-v1:0` に変更した。
+  - モデルを変更することで、同じ質問に対する回答内容や応答時間、トークン使用量にどのような違いが出るかを比較するため。
 - plan の差分（最後の行と、変わるリソース）：
+  - 変わるリソース：`aws_lambda_function.chat`
+  - plan の最後の行：`Plan: 0 to add, 1 to change, 0 to destroy`
 - 変更の前後の結果（同じ質問での違い）：
+  - Nova Lite（変更前）：日本語でRAGについて説明したが、回答の途中で終了した。ログでは `outputTokens: 512`、処理時間は約5.1秒、`stopReason: max_tokens` だった。
+  - Nova Micro（変更後）：同様に日本語でRAGについて説明したが、回答の途中で終了した。ログでは `outputTokens: 512`、処理時間は約4.5秒、`stopReason: max_tokens` だった。
+  - 両モデルとも出力トークン数が512で、`max_tokens` によって回答が途中で終了している。今回の実行結果では、Nova Microの処理時間が約0.6秒短かった。
 - 戻し方と、戻した結果：
+  - `terraform.tfvars` の `model_id` を `us.amazon.nova-micro-v1:0` から `us.amazon.nova-lite-v1:0` に戻した。
+  - 再度 `terraform plan` を実行し、Lambda関数の環境変数 `MODEL_ID` が Nova Micro から Nova Lite に戻ることを確認した。
+  - `terraform apply` 後のログで `Using model: us.amazon.nova-lite-v1:0` と表示され、Nova Liteに戻ったことを確認した。
+  - 戻した後の実行結果は`outputTokens: 512`、処理時間は約5.1秒、`stopReason: max_tokens` だった。
 
 ### 発展1 の記録
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
-- API の仕様（認証・リクエストとレスポンスの形）：
-- API キーの渡し方：
-- 観測した失敗と、その原因・修正の根拠：
-- 動作の結果（Lambda のログなど）：
 - 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+
+- 接続先と、使ったモデル：
+  - 接続先：`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`
+  - 使用モデル：`gemini-3.5-flash-lite`
+
+- API の仕様（認証・リクエストとレスポンスの形）：
+  - 認証にはAPIキーを使用し、`x-goog-api-key` ヘッダーで渡した。
+  - リクエストは `contents`、`parts`、`generationConfig` を使用した。
+  - 会話履歴の `assistant` をGemini API用の `model` に変換した。
+  - レスポンスは `candidates[0].content.parts[0].text` から取得した。
+
+- API キーの渡し方：
+  - AWS Secrets Managerに保存したAPIキーをLambdaから取得し、HTTPリクエストのヘッダーに設定した。
+  - TerraformでLambdaの実行ロールにSecrets Managerの読み取り権限を追加した。
+
+- 観測した失敗と、その原因・修正の根拠：
+  - Terraform実行時にAWS認証情報が取得できないエラーが発生した。
+  - AWS CLIで使用していた `lecture-practical-ai-engineering` プロファイルをTerraformでも使用するように設定し、解消した。
+
+- 動作の結果（Lambda のログなど）：
+  - Lambdaのログで `Using model: gemini-3.5-flash-lite` を確認した。
+  - Gemini APIから `candidates` を含むレスポンスを受信し、RAGについての回答を取得した。
+  - Lambdaの実行時間は約5.05秒だった。ただし、`finishReason: MAX_TOKENS` となり、出力上限512トークンに達したため回答は途中で終了した。
+
+- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+  - planの最後の行：Plan: 0 to add, 1 to change, 1 to destroy.
+  - Using model: us.amazon.nova-lite-v1:0
 
 ### 発展2 の記録
 
@@ -122,6 +164,6 @@
 <!-- 宿題まで書き終え、もう AWS を使わないと決めたときに片付けて、この欄を書いて push します。
      期限を過ぎても発展を続ける場合は「後で行う」を選んで予定の時期を書き、片付けたらこの欄を書き直して push します。 -->
 
-- 片付けの状況：済 / 後で行う（予定の時期：　　）
-- `terraform destroy` の最後の行：
-- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：
+- 片付けの状況：済 
+- `terraform destroy` の最後の行：Plan: 0 to add, 0 to change, 36 to destroy.
+- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：バケット simplechat-tfstate-アカウント ID-us-east-1 を削除しました。
